@@ -1,0 +1,56 @@
+WITH params AS (
+  SELECT 'MYSCHEMA'  AS owner,
+         'NEW_TABLE' AS tab,
+         'mychn'     AS chn
+  FROM dual
+),
+pk AS (
+  SELECT acc.column_name
+  FROM   all_constraints ac
+  JOIN   all_cons_columns acc
+         ON  acc.owner = ac.owner
+         AND acc.constraint_name = ac.constraint_name
+  JOIN   params p
+         ON  ac.owner = p.owner
+         AND ac.table_name = p.tab
+  WHERE  ac.constraint_type = 'P'
+),
+cols AS (
+  SELECT c.column_id,
+         '"' || LOWER(c.column_name) || '": { "sequence": '
+         || ROW_NUMBER() OVER (ORDER BY c.column_id)
+         || CASE WHEN pk.column_name IS NOT NULL THEN ', "key": true' END
+         || ', "data_type": "' || LOWER(REGEXP_REPLACE(c.data_type, '\(.*\)')) || '"'
+         || ', "attributes": { "nullable": '
+         || CASE c.nullable WHEN 'Y' THEN 'true' ELSE 'false' END
+         || CASE
+              WHEN c.data_type IN ('VARCHAR2','CHAR','NVARCHAR2','NCHAR') AND c.char_used = 'C'
+                THEN ', "charlen": ' || c.char_length
+              WHEN c.data_type IN ('VARCHAR2','CHAR','RAW')
+                THEN ', "bytelen": ' || c.data_length
+              WHEN c.data_type = 'NUMBER' AND c.data_precision IS NOT NULL
+                THEN ', "prec": ' || c.data_precision || ', "scale": ' || c.data_scale
+              WHEN c.data_type LIKE 'TIMESTAMP%'
+                THEN ', "timeprec": ' || c.data_scale
+            END
+         || ' } }' AS col_json
+  FROM   all_tab_columns c
+  JOIN   params p
+         ON  c.owner = p.owner
+         AND c.table_name = p.tab
+  LEFT JOIN pk
+         ON pk.column_name = c.column_name
+  WHERE  c.column_name IN ('ID', 'NAME', 'CREATED_AT')   -- columns you want
+     OR  pk.column_name IS NOT NULL                       -- always include the primary key
+)
+SELECT '{ "changes": [ { "add_table": { '
+       || '"channel": "' || p.chn || '", '
+       || '"table": "' || LOWER(p.tab) || '", '
+       || '"base_name": "' || LOWER(p.tab) || '", '
+       || '"table_group": "GENERAL", '
+       || '"cols": { '
+       || LISTAGG(col_json, ', ') WITHIN GROUP (ORDER BY column_id)
+       || ' } } } ] }' AS hvr_json
+FROM   cols
+CROSS JOIN params p
+GROUP BY p.chn, p.tab;
